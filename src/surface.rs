@@ -80,6 +80,10 @@ impl Drop for Image {
     }
 }
 impl Surface {
+    pub fn clear_overlay(&mut self, w: i32, h: i32) {
+        self.heap.resize((w * h) as usize, 0);
+        self.heap.fill(0);
+    }
     // Caller keeps the display alive longer than this surface.
     pub unsafe fn prepare(&mut self, d: *mut Display, w: i32, h: i32) {
         if self.image.as_ref().is_some_and(|i| i.w == w && i.h == h) {

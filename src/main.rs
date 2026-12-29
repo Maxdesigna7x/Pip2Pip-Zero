@@ -1,5 +1,6 @@
 use std::os::fd::FromRawFd;
 mod draw;
+mod gpu;
 mod link;
 mod surface;
 mod ui;
@@ -142,6 +143,39 @@ impl Drop for DisplayWindow {
         }
     }
 }
+#[derive(PartialEq, Copy, Clone)]
+enum Mode {
+    Auto,
+    Gpu,
+    Cpu,
+}
+fn preference() -> Mode {
+    let mode = std::env::var("PIP2PIP_RENDERER").ok().or_else(|| {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+            })?;
+        std::fs::read_to_string(base.join("pip2pip-zero/renderer")).ok()
+    });
+    match mode.as_deref().map(str::trim) {
+        Some("cpu") => Mode::Cpu,
+        Some("gpu") => Mode::Gpu,
+        _ => Mode::Auto,
+    }
+}
+fn auto_gpu(width: i32, height: i32, active: bool) -> bool {
+    // Hysteresis avoids reinitializing GLX on every resize event near 720p.
+    width * height >= if active { 960 * 540 } else { 1280 * 720 }
+}
+#[test]
+fn resize_policy() {
+    assert!(!auto_gpu(640, 360, true));
+    assert!(auto_gpu(1920, 1080, false));
+    assert!(auto_gpu(720, 1280, false));
+    assert!(auto_gpu(1024, 576, true));
+    assert!(!auto_gpu(1024, 576, false));
+}
 fn main() {
     unsafe { run() }
 }
@@ -150,11 +184,20 @@ unsafe fn run() {
     let win = DisplayWindow::new();
     let d = win.d;
     let id = win.id;
+    let mut mode = preference();
+    let mut renderer = if mode == Mode::Gpu {
+        gpu::Gpu::open(d, id)
+            .map_err(|e| eprintln!("Pip2Pip Zero CPU · {e}"))
+            .ok()
+    } else {
+        None
+    };
     let mut c = draw::Canvas::new();
     let mut ui = ui::Ui::new();
     let mut dec = video::Decoder::new();
     let mut packet = Vec::new();
     let mut dirty = true;
+    let mut new_frame = false;
     let mut ack = false;
     let mut a = 16. / 9.;
     let mut action = "";
@@ -300,6 +343,33 @@ unsafe fn run() {
                         109 => send(json!({"op":"mute"})),
                         99 => send(json!({"op":"cc"})),
                         114 => win.aspect(a, w),
+                        103 => {
+                            mode = if renderer.is_some() {
+                                Mode::Cpu
+                            } else {
+                                Mode::Gpu
+                            };
+                            if renderer.is_some() {
+                                renderer = None;
+                                ui.notice("CPU".into());
+                            } else {
+                                renderer = gpu::Gpu::open(d, id).ok();
+                                ui.notice(
+                                    renderer
+                                        .as_ref()
+                                        .map(|r| format!("GPU · {}", r.name))
+                                        .unwrap_or_else(|| "GPU no disponible · CPU".into()),
+                                );
+                            }
+                            c.buf = Default::default();
+                            new_frame = true;
+                        }
+                        105 => ui.notice(
+                            renderer
+                                .as_ref()
+                                .map(|r| format!("GPU · {}", r.name))
+                                .unwrap_or_else(|| "CPU".into()),
+                        ),
                         0xff51 | 0xff53 => send(json!({"op":"skip","v":if key==0xff51{-5}else{5}})),
                         0xff52 | 0xff54 => ui.adjust(if key == 0xff52 { 0.05 } else { -0.05 }),
                         _ => {}
@@ -309,10 +379,37 @@ unsafe fn run() {
             }
         }
         if dirty && visible {
-            c.buf.prepare(d, c.w, c.h);
-            dec.render(&mut c.buf, c.w, c.h);
-            ui.draw(&mut c);
-            win.present(&mut c);
+            if mode == Mode::Auto && auto_gpu(c.w, c.h, renderer.is_some()) != renderer.is_some() {
+                if renderer.is_some() {
+                    renderer = None;
+                } else {
+                    match gpu::Gpu::open(d, id) {
+                        Ok(r) => renderer = Some(r),
+                        Err(e) => {
+                            mode = Mode::Cpu;
+                            eprintln!("Pip2Pip Zero CPU · {e}");
+                        }
+                    }
+                }
+                c.buf = Default::default();
+                new_frame = true;
+            }
+            if renderer
+                .as_mut()
+                .is_some_and(|r| !r.paint(&mut c, &ui, &dec, new_frame))
+            {
+                mode = Mode::Cpu;
+                renderer = None;
+                c.buf = Default::default();
+                eprintln!("Pip2Pip Zero · Recuperación por CPU");
+            }
+            if renderer.is_none() {
+                c.buf.prepare(d, c.w, c.h);
+                dec.render(&mut c.buf, c.w, c.h);
+                ui.draw(&mut c);
+                win.present(&mut c);
+            }
+            new_frame = false;
             dirty = false;
         }
         if raw_ack {
@@ -346,7 +443,8 @@ unsafe fn run() {
         }
         if fds[2].revents != 0 {
             if let Some(b) = link.pop() {
-                dirty |= dec.raw(b);
+                new_frame |= dec.raw(b);
+                dirty |= new_frame;
                 raw_ack = true;
             }
         }
@@ -368,7 +466,8 @@ unsafe fn run() {
             };
             if let Some(data) = m["frame"].as_str() {
                 ack = true;
-                dirty |= dec.read(data)
+                new_frame |= dec.read(data);
+                dirty |= new_frame
             }
             if m["video"].is_object() {
                 let v = m["video"].take();

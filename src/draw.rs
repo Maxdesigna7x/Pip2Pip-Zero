@@ -15,7 +15,9 @@ pub struct Canvas {
 }
 fn blend(bg: u32, fg: u32, a: u32) -> u32 {
     let b = 256 - a;
-    (((bg & 0xff00ff) * b + (fg & 0xff00ff) * a) >> 8 & 0xff00ff)
+    let alpha = ((bg >> 24) * b + 255 * a) >> 8;
+    (alpha << 24)
+        | (((bg & 0xff00ff) * b + (fg & 0xff00ff) * a) >> 8 & 0xff00ff)
         | (((bg & 0xff00) * b + (fg & 0xff00) * a) >> 8 & 0xff00)
 }
 impl Canvas {
@@ -47,7 +49,7 @@ impl Canvas {
             let k = j * self.w;
             let row = &mut self.buf[(k + l) as usize..(k + r) as usize];
             if a == 256 {
-                row.fill(col)
+                row.fill(col | 0xff000000)
             } else {
                 for p in row {
                     *p = blend(*p, col, a)
@@ -116,4 +118,13 @@ impl Canvas {
             x += g.adv;
         }
     }
+}
+
+#[test]
+fn transparent_panel_uses_premultiplied_colors() {
+    let half = blend(0, 0xff4000, 128);
+    assert_eq!(half, 0x7f7f2000);
+    let opaque = blend(0xff000000, 0xff4000, 128);
+    assert_eq!(opaque, 0xff7f2000);
+    assert_eq!(blend(half, 0xffffff, 0), half);
 }

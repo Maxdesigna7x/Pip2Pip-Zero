@@ -35,12 +35,31 @@ El binario se copia en `~/.local/share/pip2pip-zero/`. Chrome lee el registro de
 | ← o → | Retroceder o avanzar cinco segundos |
 | C o CC | Alternar subtítulos de YouTube |
 | Engranaje | Seleccionar calidad. Usa la rueda para recorrer listas largas |
+| I | Consultar el motor activo y, en modo GPU, el nombre del dispositivo |
+| G | Cambiar entre CPU y GPU para esta sesión |
 | R | Recuperar las proporciones |
 | Esc | Cerrar el menú o la ventana |
 
+## Aceleración gráfica opcional
+
+En modo automático Pip2Pip empieza en CPU. Al alcanzar una superficie de 1280 × 720 píxeles o equivalente intenta usar la GPU que ofrece el servidor X11 o XWayland mediante OpenGL 3.0 y GLX con doble búfer. Al reducir la ventana por debajo de 960 × 540 píxeles o equivalente, vuelve a la CPU. Los dos umbrales evitan cambios repetidos mientras se ajusta la ventana. Es compatible en principio con controladores de NVIDIA, AMD e Intel que ofrezcan esas funciones. Se probó con una RTX 3060. La aplicación carga libGL de forma dinámica y sigue por CPU si no puede abrir un contexto compatible o detecta un renderizador por software conocido.
+
+Chrome sigue decodificando y capturando el vídeo. En la aplicación, la GPU convierte los planos YUV a RGB, escala la imagen y compone los controles y subtítulos. Las texturas se reutilizan y el panel solo se actualiza cuando cambia. El transporte sigue copiando los fotogramas entre procesos.
+
+Pulsa **I** en la ventana flotante para identificar el motor. Usa **G** para comparar ambos en caliente. Al pulsar G se fija la selección manual hasta cerrar la ventana. Si tu equipo prefiere la ruta por CPU, puedes dejarla seleccionada para futuros arranques.
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/pip2pip-zero"
+echo cpu > "${XDG_CONFIG_HOME:-$HOME/.config}/pip2pip-zero/renderer"
+```
+
+Sustituye `cpu` por `auto` para recuperar la selección automática o por `gpu` para intentar acelerar desde el inicio incluso en ventanas pequeñas. La variable de entorno `PIP2PIP_RENDERER` del proceso de Chrome tiene prioridad sobre el archivo. No se requiere CUDA ni acceso a sensores eléctricos para utilizar la app. El paquete compilado sigue dirigido a Arch Linux x86-64. En otras distribuciones Linux con X11 o XWayland conviene compilar localmente e instalar las bibliotecas equivalentes.
+
+Consulta [las mediciones de potencia y rendimiento](ENERGIA.md) antes de elegir el motor por consumo.
+
 ## Motor y límites
 
-El proceso de escritorio usa Rust, un búfer de píxeles propio, caché de glifos con ab_glyph y un bucle que espera eventos del ratón, teclado y canal de Chrome. Usa libyuv para convertir y escalar, TurboJPEG para la ruta de respaldo y Xlib para presentar la imagen. La ventana solicita prioridad mediante `_NET_WM_STATE_ABOVE`. El gestor de ventanas decide la prioridad efectiva. En GNOME se usa XWayland para mantener esa función sin instalar complementos de GNOME Shell.
+El proceso de escritorio usa Rust, un búfer de píxeles propio, caché de glifos con ab_glyph y un bucle que espera eventos del ratón, teclado y canal de Chrome. La ruta por CPU usa libyuv para convertir y escalar y Xlib para presentar la imagen. TurboJPEG decodifica los fotogramas de respaldo. La ventana solicita prioridad mediante `_NET_WM_STATE_ABOVE`. El gestor de ventanas decide la prioridad efectiva. En GNOME se usa XWayland para mantener esa función sin instalar complementos de GNOME Shell.
 
 ## Vídeo a 1080p y 60 fps
 
@@ -48,11 +67,11 @@ Chrome conserva la reproducción y el audio. La extensión usa la pista de captu
 
 Elige 1080p60 en el engranaje si YouTube ofrece esa calidad. Agranda la ventana para aprovechar toda la resolución. La extensión reduce a la mitad cada dimensión si la imagen es al menos el doble de grande que la ventana en ambos ejes. Así, una fuente de 1920 × 1080 se transmite a 960 × 540 en una ventana de 640 × 360. El canal admite como máximo 1920 × 1080. Cuando la captura o el canal binario son incompatibles, se intenta la ruta JPEG de la versión anterior.
 
-El reproductor mantiene como máximo dos fotogramas binarios pendientes y deja de enviarlos cuando X11 notifica que la ventana no está mapeada. En sistemas con MIT-SHM la imagen se comparte con el servidor X. La flecha del sistema sigue visible al ocultarse los controles.
+El reproductor mantiene como máximo dos fotogramas binarios pendientes y deja de enviarlos cuando X11 notifica que la ventana no está mapeada. En modo CPU y en sistemas con MIT-SHM la imagen se comparte con el servidor X. La flecha del sistema sigue visible al ocultarse los controles.
 
 La cadencia depende de la fuente, Chrome y la carga del equipo. Los contenidos protegidos pueden impedir la captura. La disponibilidad de subtítulos y calidad depende de la interfaz de YouTube. Elige el idioma en la pestaña. El motor usa una sola fuente y puede omitir caracteres de algunos alfabetos.
 
-### Actualizar desde 0.4.0
+### Actualizar desde una versión anterior
 
 Cierra la ventana flotante, vuelve a ejecutar `./instalar.sh` y recarga Pip2Pip Zero desde `chrome://extensions/`. Si Chrome apuntaba a una carpeta distinta, carga la nueva carpeta `extension`. Recarga la pestaña de YouTube para sustituir el código de captura.
 

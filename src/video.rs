@@ -42,10 +42,10 @@ extern "C" {
 pub struct Decoder {
     handle: *mut c_void,
     jpeg: Vec<u8>,
-    raw: Option<tungstenite::Bytes>,
-    pixels: Vec<u32>,
-    w: i32,
-    h: i32,
+    pub(crate) raw: Option<tungstenite::Bytes>,
+    pub(crate) pixels: Vec<u32>,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
 }
 impl Decoder {
     pub fn new() -> Self {
