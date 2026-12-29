@@ -1,4 +1,4 @@
-//! Optional GLX backend. No GL library is required to start the CPU renderer.
+//! Optional GLX and EGL backends. No GL library is required to start the CPU renderer.
 use crate::{draw::Canvas, ui::Ui, video::Decoder};
 use glow::{HasContext, PixelUnpackData};
 use libloading::Library;
@@ -41,9 +41,13 @@ unsafe extern "C" fn trap(_: *mut Display, _: *mut XErrorEvent) -> i32 {
     INIT_FAILED.store(true, Ordering::Relaxed);
     0
 }
+enum Backend {
+    Glx(Session),
+    Pipe(crate::pipewire::Source),
+}
 pub struct Gpu {
     pub name: String,
-    session: Session,
+    backend: Backend,
     gl: glow::Context,
     program: glow::Program,
     shapes: [(i32, i32, u32); 4],
@@ -122,6 +126,32 @@ impl Gpu {
         }
         let gl =
             glow::Context::from_loader_function(|s| proc(CString::new(s).unwrap().as_ptr().cast()));
+        Self::init(gl, Backend::Glx(session))
+    }
+    pub unsafe fn pipe(d: *mut Display, win: Window, node: u32) -> Result<Self, String> {
+        let source = crate::pipewire::Source::open(d, win, node)?;
+        let lib = Library::new("libEGL.so.1").map_err(|e| e.to_string())?;
+        let proc = *lib
+            .get::<GetProc>(b"eglGetProcAddress")
+            .map_err(|e| e.to_string())?;
+        let gl =
+            glow::Context::from_loader_function(|s| proc(CString::new(s).unwrap().as_ptr().cast()));
+        Self::init(gl, Backend::Pipe(source))
+    }
+    pub fn pipe_fd(&self) -> Option<i32> {
+        match &self.backend {
+            Backend::Pipe(s) => Some(s.fd),
+            Backend::Glx(_) => None,
+        }
+    }
+    pub unsafe fn receive(&mut self) -> i32 {
+        self.gl.active_texture(glow::TEXTURE0);
+        match &mut self.backend {
+            Backend::Pipe(s) => s.next(),
+            Backend::Glx(_) => -1,
+        }
+    }
+    unsafe fn init(gl: glow::Context, backend: Backend) -> Result<Self, String> {
         let name = gl.get_parameter_string(glow::RENDERER);
         if gl.version().major < 3
             || ["llvmpipe", "softpipe", "swrast", "software", "swiftshader"]
@@ -130,6 +160,11 @@ impl Gpu {
         {
             return Err(format!("Dispositivo incompatible: {name}"));
         }
+        let name = if matches!(backend, Backend::Pipe(_)) {
+            format!("DMA-BUF · {name}")
+        } else {
+            name
+        };
         let program = gl.create_program()?;
         for (kind, src) in [
             (glow::VERTEX_SHADER, include_str!("video.vert")),
@@ -173,7 +208,7 @@ impl Gpu {
         eprintln!("Pip2Pip Zero GPU · {name}");
         Ok(Self {
             name,
-            session,
+            backend,
             gl,
             program,
             shapes: [(0, 0, 0); 4],
@@ -223,12 +258,17 @@ impl Gpu {
         dec: &Decoder,
         new_frame: bool,
     ) -> bool {
-        let (w, h) = (dec.w, dec.h);
+        let (w, h) = match &self.backend {
+            Backend::Pipe(s) => s.size,
+            Backend::Glx(_) => (dec.w, dec.h),
+        };
         if w == 0 || h == 0 {
             return true;
         }
         let n = (w * h) as usize;
-        let (mode, bt) = if let Some(data) = &dec.raw {
+        let (mode, bt) = if matches!(self.backend, Backend::Pipe(_)) {
+            (2, 0)
+        } else if let Some(data) = &dec.raw {
             if new_frame || self.shapes[0].0 == 0 {
                 self.upload(0, w, h, glow::RED, &data[8..8 + n]);
                 if data[4] == 1 {
@@ -285,8 +325,13 @@ impl Gpu {
         if g.get_error() != glow::NO_ERROR {
             return false;
         }
-        (self.session.swap)(self.session.d, self.session.win);
-        true
+        match &self.backend {
+            Backend::Pipe(s) => s.swap(),
+            Backend::Glx(s) => {
+                (s.swap)(s.d, s.win);
+                true
+            }
+        }
     }
 }
 fn as_bytes(data: &[u32]) -> &[u8] {

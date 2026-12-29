@@ -15,7 +15,7 @@
  const port=chrome.runtime.connect({name:'pip2pip'});
  const controller=new AbortController();
  const on=(el,ev,cb)=>el.addEventListener(ev,cb,{signal:controller.signal});
- let ended=false,ready=false,reader,stream,poll,inFlight=false,last=0,refresh=false;
+ let pipe=false,ended=false,ready=false,reader,stream,poll,inFlight=false,last=0,refresh=false;
  function stop(){
    if(ended)return;
    ended=true;delete globalThis.closePipZero;
@@ -24,6 +24,9 @@
  }
  globalThis.closePipZero=stop;
  on(window,'pagehide',stop);
+ // A window stream would follow the newly selected tab. Switch back to
+ // the original video track as soon as Chrome hides the source document.
+ on(document,'visibilitychange',()=>{if(pipe&&document.hidden)send({releaseSurface:true})});
  port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;stop()});
  const send=m=>{if(!ended)port.postMessage(m)};
  const notice=notice=>send({notice});
@@ -36,12 +39,12 @@
    const cc=btn?btn.getAttribute('aria-pressed')==='true':!!track;
    const text=track?[...(track.activeCues||[])].map(c=>c.text).join('\n'):
     (lines?.length?[...lines].map(l=>l.textContent).join('\n'):[...(yt?.querySelectorAll('.ytp-caption-segment')||[])].map(l=>l.textContent).join(' '));
-   return {a:video.videoWidth/video.videoHeight,cc,subs:cc?text:'',paused:video.paused,currentTime:video.currentTime,
+   return {a:video.videoWidth/video.videoHeight,cc,subs:cc&&!pipe?text:'',paused:video.paused,currentTime:video.currentTime,
      duration:video.duration,volume:video.volume,muted:video.muted,yt:!!yt};
  }
  function update(){if(ready&&!ended)send({video:status()})}
  function snap(source,force=false){
-   if(ended||!ready||suspended||video.readyState<2)return;
+   if(pipe||ended||!ready||suspended||video.readyState<2)return;
    if(inFlight){refresh ||= force;return}
    const now=performance.now();
    if(!force&&now-last<24)return;
@@ -203,7 +206,12 @@
     }
  port.onMessage.addListener(async m=>{
    switch(m.op){
-     case 'ready':connect(m.key);start();return;
+     case 'pipe':
+       pipe=true;ready=true;
+       if(document.hidden)send({releaseSurface:true});
+       else update();
+       return;
+     case 'ready':pipe=false;connect(m.key);start();return;
      case 'visible':suspended=!m.visible;if(!suspended)snap(video,true);return;
      case 'size':targetWidth=m.w;targetHeight=m.h;return;
      case 'rendered':pending=Math.max(0,pending-1);return;

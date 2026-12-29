@@ -2,6 +2,7 @@ use std::os::fd::FromRawFd;
 mod draw;
 mod gpu;
 mod link;
+mod pipewire;
 mod surface;
 mod ui;
 mod video;
@@ -149,7 +150,7 @@ enum Mode {
     Gpu,
     Cpu,
 }
-fn preference() -> Mode {
+fn preference() -> (Mode, bool) {
     let mode = std::env::var("PIP2PIP_RENDERER").ok().or_else(|| {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(std::path::PathBuf::from)
@@ -159,9 +160,10 @@ fn preference() -> Mode {
         std::fs::read_to_string(base.join("pip2pip-zero/renderer")).ok()
     });
     match mode.as_deref().map(str::trim) {
-        Some("cpu") => Mode::Cpu,
-        Some("gpu") => Mode::Gpu,
-        _ => Mode::Auto,
+        Some("cpu") => (Mode::Cpu, false),
+        Some("gpu") => (Mode::Gpu, false),
+        Some("pipewire") => (Mode::Auto, true),
+        _ => (Mode::Auto, false),
     }
 }
 fn auto_gpu(width: i32, height: i32, active: bool) -> bool {
@@ -184,8 +186,17 @@ unsafe fn run() {
     let win = DisplayWindow::new();
     let d = win.d;
     let id = win.id;
-    let mut mode = preference();
-    let mut renderer = if mode == Mode::Gpu {
+    let (mut mode, portal) = preference();
+    let pipe = std::env::var("PIP2PIP_NODE")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&v| v != u32::MAX && v != 0 && mode != Mode::Cpu)
+        .or(portal.then_some(0));
+    let mut renderer = if let Some(node) = pipe {
+        gpu::Gpu::pipe(d, id, node)
+            .map_err(|e| eprintln!("Pip2Pip · {e}"))
+            .ok()
+    } else if mode == Mode::Gpu {
         gpu::Gpu::open(d, id)
             .map_err(|e| eprintln!("Pip2Pip Zero CPU · {e}"))
             .ok()
@@ -206,14 +217,23 @@ unsafe fn run() {
     use std::os::fd::AsRawFd;
     let link = link::Link::open();
     let mut raw_ack = false;
-    let mut fds = [0, XConnectionNumber(d), link.wake.as_raw_fd()].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
+    let pipe_fd = renderer.as_ref().and_then(gpu::Gpu::pipe_fd).unwrap_or(-1);
+    let mut active = pipe_fd >= 0;
+    let mut received = false;
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    let mut fds =
+        [0, XConnectionNumber(d), link.wake.as_raw_fd(), pipe_fd].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
     // Avoid read-ahead so poll() sees every complete Native Messaging packet.
     let mut input = std::fs::File::from_raw_fd(0);
-    send(json!({"op":"ready","url":link.url}));
+    if active {
+        send(json!({"op":"pipe"}))
+    } else {
+        send(json!({"op":"ready","url":link.url}));
+    }
     loop {
         while XPending(d) > 0 {
             let mut e: XEvent = mem::zeroed();
@@ -343,6 +363,10 @@ unsafe fn run() {
                         109 => send(json!({"op":"mute"})),
                         99 => send(json!({"op":"cc"})),
                         114 => win.aspect(a, w),
+                        103 if active => {
+                            renderer = None;
+                            mode = Mode::Auto;
+                        }
                         103 => {
                             mode = if renderer.is_some() {
                                 Mode::Cpu
@@ -378,8 +402,18 @@ unsafe fn run() {
                 _ => {}
             }
         }
+        if active && (renderer.is_none() || (!received && Instant::now() >= deadline)) {
+            renderer = None;
+            active = false;
+            fds[3].fd = -1;
+            send(json!({"op":"ready","url":link.url}));
+            dirty = true;
+        }
         if dirty && visible {
-            if mode == Mode::Auto && auto_gpu(c.w, c.h, renderer.is_some()) != renderer.is_some() {
+            if !active
+                && mode == Mode::Auto
+                && auto_gpu(c.w, c.h, renderer.is_some()) != renderer.is_some()
+            {
                 if renderer.is_some() {
                     renderer = None;
                 } else {
@@ -398,8 +432,11 @@ unsafe fn run() {
                 .as_mut()
                 .is_some_and(|r| !r.paint(&mut c, &ui, &dec, new_frame))
             {
-                mode = Mode::Cpu;
                 renderer = None;
+                if active {
+                    continue;
+                }
+                mode = Mode::Cpu;
                 c.buf = Default::default();
                 eprintln!("Pip2Pip Zero · Recuperación por CPU");
             }
@@ -430,7 +467,16 @@ unsafe fn run() {
         if XPending(d) > 0 {
             continue;
         }
-        let n = libc::poll(fds.as_mut_ptr(), 3, timeout);
+        let timeout = if active && !received {
+            if timeout < 0 {
+                100
+            } else {
+                timeout.min(100)
+            }
+        } else {
+            timeout
+        };
+        let n = libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout);
         if n < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -440,6 +486,17 @@ unsafe fn run() {
         if n == 0 {
             dirty = true;
             continue;
+        }
+        if active && fds[3].revents != 0 {
+            match renderer.as_mut().unwrap().receive() {
+                1 => {
+                    received = true;
+                    dirty = true;
+                    raw_ack = visible;
+                }
+                0 => (),
+                _ => renderer = None,
+            }
         }
         if fds[2].revents != 0 {
             if let Some(b) = link.pop() {
@@ -464,7 +521,12 @@ unsafe fn run() {
             let Ok(mut m) = serde_json::from_slice::<Value>(&packet) else {
                 continue;
             };
-            if let Some(data) = m["frame"].as_str() {
+            if active && m["releaseSurface"] == true {
+                renderer = None;
+                mode = Mode::Auto;
+                continue;
+            }
+            if let Some(data) = m["frame"].as_str().filter(|_| !active) {
                 ack = true;
                 new_frame |= dec.read(data);
                 dirty |= new_frame

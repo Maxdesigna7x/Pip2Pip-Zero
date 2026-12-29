@@ -3,3 +3,4 @@
 *.zip
 *.tar.gz
 /bench/__pycache__/
+/experimental/libpipwire.so

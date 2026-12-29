@@ -9,6 +9,7 @@ exe=home/'.local/share/pip2pip-zero/pip2pip-zero'
 if host.exists() and json.loads(host.read_text()).get('path')==str(exe.resolve()):
     host.unlink()
     exe.unlink(missing_ok=True)
+    exe.with_name('libpipwire.so').unlink(missing_ok=True)
     print('Aplicación desinstalada. Elimina Pip2Pip Zero desde chrome://extensions/.')
 else:
     print('No se encontró la instalación estándar.')

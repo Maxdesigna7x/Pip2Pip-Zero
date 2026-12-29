@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pip2Pip Zero",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "minimum_chrome_version": "116",
   "description": "Ventana flotante sin marco con controles para YouTube.",
   "permissions": [

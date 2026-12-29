@@ -77,6 +77,10 @@ La cadencia depende de la fuente, Chrome y la carga del equipo. Los contenidos p
 
 Cierra la ventana flotante, vuelve a ejecutar `./instalar.sh` y recarga Pip2Pip Zero desde `chrome://extensions/`. Si Chrome apuntaba a una carpeta distinta, carga la nueva carpeta `extension`. Recarga la pestaña de YouTube para sustituir el código de captura.
 
+## Modo experimental de PipeWire
+
+Consulta [instalación, requisitos, límites y mediciones](PIPEWIRE.md). El modo habitual sigue disponible en equipos sin PipeWire o DMA-BUF.
+
 ## Desarrollo y mediciones
 
 ```sh
