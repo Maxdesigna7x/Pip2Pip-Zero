@@ -1,0 +1,16 @@
+[package]
+name = "pip2pip-zero"
+version = "0.4.0"
+edition = "2021"
+
+[dependencies]
+x11 = { version="2.21", features=["xlib"] }
+libc = "0.2"
+ab_glyph = "0.2"
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "abort"
