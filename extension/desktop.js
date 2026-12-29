@@ -206,6 +206,7 @@
     }
  port.onMessage.addListener(async m=>{
    switch(m.op){
+     case 'returnFailed':notice('No se pudo volver a la pestaña');return;
      case 'pipe':
        pipe=true;ready=true;
        if(document.hidden)send({releaseSurface:true});

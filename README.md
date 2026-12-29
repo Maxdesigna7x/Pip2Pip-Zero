@@ -25,8 +25,12 @@ El binario se copia en `~/.local/share/pip2pip-zero/`. Chrome lee el registro de
 
 ## Controles
 
+Los controles aparecen al mover el puntero. Al salir de la ventana o tras un segundo de inactividad se ocultan incluso con el vídeo en pausa. Los subtítulos permanecen visibles. Al arrastrar un control se mantiene visible hasta soltarlo.
+
 | Gesto o tecla | Acción |
 |---|---|
+| Botón junto a la X | Volver a la pestaña de origen y cerrar el visor |
+| X | Cerrar el visor sin cambiar de pestaña |
 | Arrastrar la imagen | Mover la ventana |
 | Arrastrar un borde o esquina | Redimensionar conservando la proporción |
 | Clic en la imagen, K o espacio | Reproducir o pausar |

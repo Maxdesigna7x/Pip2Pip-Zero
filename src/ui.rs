@@ -18,6 +18,7 @@ pub struct Ui {
     pub opts: Vec<Value>,
     pub offset: usize,
     pub until: Instant,
+    pub shown: bool,
     pub toast: String,
     pub expiry: Instant,
 }
@@ -29,20 +30,32 @@ impl Ui {
             menu: false,
             opts: vec![],
             offset: 0,
-            until: Instant::now() + Duration::from_secs(2),
+            until: Instant::now(),
+            shown: false,
             toast: String::new(),
             expiry: Instant::now(),
         }
     }
     pub fn wake(&mut self) {
-        self.until = Instant::now() + Duration::from_millis(2200)
+        self.shown = true;
+        self.until = Instant::now() + Duration::from_secs(1)
     }
     pub fn notice(&mut self, s: String) {
         self.toast = s;
-        self.expiry = Instant::now() + Duration::from_millis(1300)
+        self.expiry = Instant::now() + Duration::from_secs(1)
     }
-    pub fn shown(&self, h: i32) -> bool {
-        self.menu || self.v["paused"] == true || Instant::now() < self.until || self.pos.1 >= h - 64
+    pub fn hide(&mut self) {
+        self.shown = false;
+        self.menu = false;
+        self.until = Instant::now();
+        self.expiry = self.until;
+    }
+    pub fn expire(&mut self, now: Instant, held: bool) -> bool {
+        if self.shown && !held && now >= self.until {
+            self.hide();
+            return true;
+        }
+        false
     }
     fn volume(&self) -> f64 {
         if self.v["muted"] == true {
@@ -73,20 +86,27 @@ impl Ui {
             self.adjust(if up { 0.05 } else { -0.05 })
         }
     }
-    pub fn hit(&mut self, w: i32, h: i32) -> &'static str {
+    // Hover must never open a menu or send a command.
+    pub fn target(&self, w: i32, h: i32) -> &'static str {
         let (x, y) = self.pos;
-        if x > w - 45 && y < 42 {
-            return "close";
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return "";
         }
         if self.menu {
             let start = self.menu_top(h);
-            if x >= w - 211 && x < w - 10 && y >= start && y < h - 66 {
-                if let Some(o) = self.opts.get(self.offset + ((y - start) / 29) as usize) {
-                    send(json!({"op":"quality","label":o["label"]}))
-                }
+            return if x >= w - 211 && x < w - 10 && y >= start && y < h - 66 {
+                "row"
+            } else {
+                "dismiss"
+            };
+        }
+        if (8..43).contains(&y) {
+            if (w - 42..w - 7).contains(&x) {
+                return "close";
             }
-            self.menu = false;
-            return "";
+            if (w - 80..w - 45).contains(&x) {
+                return "returnToTab";
+            }
         }
         if y >= h - 64 && y < h - 38 && self.v["duration"].as_f64().unwrap_or(0.) > 0. {
             return "seek";
@@ -99,12 +119,9 @@ impl Ui {
                 return "mute";
             }
             if self.v["yt"] == true && x > w - 50 {
-                self.menu = true;
-                self.opts.clear();
-                self.offset = 0;
                 return "quality";
             }
-            if x > w - 90 {
+            if x > w - 90 && x <= w - 50 {
                 return "cc";
             }
             if x < volume_end(w) + 6 {
@@ -112,6 +129,25 @@ impl Ui {
             }
         }
         "move"
+    }
+    pub fn hit(&mut self, w: i32, h: i32) -> &'static str {
+        let op = self.target(w, h);
+        if self.menu {
+            if op == "row" {
+                let index = self.offset + ((self.pos.1 - self.menu_top(h)) / 29) as usize;
+                if let Some(o) = self.opts.get(index) {
+                    send(json!({"op":"quality","label":o["label"]}));
+                }
+            }
+            self.menu = false;
+            return "";
+        }
+        if op == "quality" {
+            self.menu = true;
+            self.opts.clear();
+            self.offset = 0;
+        }
+        op
     }
     pub fn slider(&self, op: &str, w: i32) {
         let x = self.pos.0;
@@ -124,7 +160,7 @@ impl Ui {
     }
     pub fn draw(&self, c: &mut Canvas) {
         let (w, h) = (c.w, c.h);
-        let shown = self.shown(h);
+        let shown = self.shown;
         let (mx, my) = self.pos;
         if shown {
             for i in 0..90 {
@@ -138,7 +174,43 @@ impl Ui {
             c.rect(14, h - 53, w - 28, 4, WHITE, 95);
             c.rect(14, h - 53, px, 4, RED, 256);
             c.dot(14 + px, h - 51, 6, RED);
-            c.dot(w - 25, 25, 15, 0x18181b);
+            let hover = self.target(w, h);
+            let x = w - 63;
+            c.dot(
+                w - 25,
+                25,
+                15,
+                if hover == "close" { 0x45454a } else { 0x18181b },
+            );
+            c.dot(
+                x,
+                25,
+                15,
+                if hover == "returnToTab" {
+                    0x45454a
+                } else {
+                    0x18181b
+                },
+            );
+            // A browser window with an arrow pointing back into it.
+            c.line(x - 8, 28, x - 8, 18, WHITE);
+            c.line(x - 8, 18, x + 6, 18, WHITE);
+            c.line(x + 6, 18, x + 6, 22, WHITE);
+            c.line(x - 8, 31, x - 3, 31, WHITE);
+            c.line(x + 1, 22, x - 4, 22, WHITE);
+            c.line(x - 4, 22, x - 4, 27, WHITE);
+            c.line(x - 4, 22, x + 5, 31, WHITE);
+            c.rect(x + 2, 28, 7, 6, WHITE, 256);
+            if !self.menu && h > 145 && matches!(hover, "returnToTab" | "close") {
+                let label = if hover == "close" {
+                    "Cerrar"
+                } else {
+                    "Volver a la pestaña"
+                };
+                let width = c.width(label, 15);
+                c.rect(w - width - 26, 46, width + 16, 24, 0x18181b, 238);
+                c.text(w - width - 18, 50, label, 15, WHITE);
+            }
             for i in [-1, 1] {
                 c.line(w - 30, 25 - i * 5, w - 20, 25 + i * 5, WHITE)
             }
@@ -254,7 +326,7 @@ impl Ui {
                 .enumerate()
             {
                 let y = start + i as i32 * 29;
-                if mx >= w - 211 && my >= y && my < y + 29 {
+                if mx >= w - 211 && mx < w - 10 && my >= y && my < y + 29 {
                     c.rect(w - 211, y, 201, 29, WHITE, 36)
                 }
                 if o["checked"] == true {
@@ -287,6 +359,7 @@ fn video_area_and_controls_do_not_overlap() {
         for (x, y, op) in [
             (w / 2, h / 3, "move"),
             (w - 23, 24, "close"),
+            (w - 63, 24, "returnToTab"),
             (w / 2, h - 51, "seek"),
             (30, h - 24, "toggle"),
             (70, h - 24, "mute"),
@@ -314,4 +387,19 @@ fn quality_scroll_stays_in_range() {
         ui.wheel(135, true)
     }
     assert_eq!(ui.offset, 0);
+}
+
+#[test]
+fn idle_hides_paused_controls_and_menu() {
+    let mut ui = Ui::new();
+    ui.v = json!({"paused":true,"yt":true});
+    ui.pos = (610, 336);
+    ui.wake();
+    assert_eq!(ui.target(640, 360), "quality");
+    assert!(!ui.menu);
+    ui.hit(640, 360);
+    assert!(!ui.expire(ui.until - Duration::from_millis(1), false));
+    assert!(!ui.expire(ui.until, true));
+    assert!(ui.expire(ui.until, false));
+    assert!(!ui.shown && !ui.menu);
 }

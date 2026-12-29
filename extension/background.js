@@ -14,6 +14,14 @@ chrome.runtime.onConnect.addListener(port=>{
   port.onMessage.addListener(m=>{if(!done)host.postMessage(m)});
   host.onMessage.addListener(m=>{
     if(done)return;
+    if(m.op==='returnToTab'){
+      const tabId=port.sender.tab.id;
+      // Look up the current window in case the tab has moved since launch.
+      chrome.tabs.update(tabId,{active:true})
+        .then(tab=>chrome.windows.update(tab.windowId,{focused:true}))
+        .then(stop,()=>{if(!done)port.postMessage({op:'returnFailed'})});
+      return;
+    }
     if(m.op==='ready'&&m.url){
       active.key=crypto.randomUUID();
       active.url=m.url;

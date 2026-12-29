@@ -285,7 +285,7 @@ impl Gpu {
             }
             (2, 0)
         };
-        let shown = ui.shown(c.h) || ui.expiry > Instant::now();
+        let shown = ui.shown || ui.expiry > Instant::now();
         let subs = ui.v["subs"].as_str().unwrap_or_default();
         let overlay = shown || !subs.is_empty();
         if overlay {

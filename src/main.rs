@@ -3,6 +3,8 @@ mod draw;
 mod gpu;
 mod link;
 mod pipewire;
+mod pointer;
+use pointer::EDGE;
 mod surface;
 mod ui;
 mod video;
@@ -74,12 +76,15 @@ impl DisplayWindow {
                 | ButtonPressMask
                 | ButtonReleaseMask
                 | KeyPressMask
-                | LeaveWindowMask,
+                | LeaveWindowMask
+                | EnterWindowMask,
         );
-        // XC_left_ptr stays visible even when the controls fade.
-        let cursor = XCreateFontCursor(d, 68);
-        XDefineCursor(d, id, cursor);
-        XFreeCursor(d, cursor);
+        // Preserve the overlapping pixels during ConfigureNotify instead of
+        // clearing the whole drawable to black before the next presentation.
+        let mut attrs: XSetWindowAttributes = mem::zeroed();
+        attrs.bit_gravity = NorthWestGravity;
+        attrs.background_pixmap = 0;
+        XChangeWindowAttributes(d, id, CWBitGravity | CWBackPixmap, &mut attrs);
         win.aspect(16. / 9., 640);
         XMapRaised(d, id);
         XFlush(d);
@@ -212,6 +217,9 @@ unsafe fn run() {
     let mut ack = false;
     let mut a = 16. / 9.;
     let mut action = "";
+    let mut pointer = pointer::Pointer::default();
+    let mut settle = Instant::now();
+    let mut last_size = (640, 360);
     let mut start = (0, 0, 0, 0, 0, 0, 0, 0);
     let mut visible = true;
     use std::os::fd::AsRawFd;
@@ -264,19 +272,28 @@ unsafe fn run() {
                         return;
                     }
                     if ev.width != c.w || ev.height != c.h {
-                        send(json!({"op":"size","w":ev.width,"h":ev.height}));
+                        settle = Instant::now() + std::time::Duration::from_millis(140);
+                        dirty = true;
                     }
                     c.w = ev.width;
                     c.h = ev.height;
-                    dirty = true
+                }
+                EnterNotify => {
+                    ui.pos = (e.crossing.x, e.crossing.y);
+                    ui.wake();
+                    dirty = true;
                 }
                 LeaveNotify => {
                     ui.pos = (-1, -1);
+                    if action.is_empty() {
+                        ui.hide();
+                    }
                     dirty = true
                 }
                 ButtonPress => {
                     let b = e.button;
                     let (x, y) = (b.x, b.y);
+                    let was_shown = ui.shown;
                     ui.pos = (x, y);
                     ui.wake();
                     dirty = true;
@@ -288,8 +305,11 @@ unsafe fn run() {
                         continue;
                     }
                     start = (b.x_root, b.y_root, b.x_root - x, b.y_root - y, w, h, x, y);
-                    action = if x < 6 || x >= w - 6 || y < 6 || y >= h - 6 {
+                    action = if pointer::edge(w, h, (x, y)).is_some() {
                         "resize"
+                    } else if !was_shown {
+                        // An invisible button must not accidentally close or seek.
+                        "move"
                     } else {
                         ui.hit(w, h)
                     };
@@ -304,8 +324,22 @@ unsafe fn run() {
                     }
                 }
                 MotionNotify => {
+                    // Coalesce only consecutive motion events. Never skip a release.
+                    while XPending(d) > 0 {
+                        let mut next: XEvent = mem::zeroed();
+                        XPeekEvent(d, &mut next);
+                        if next.get_type() != MotionNotify {
+                            break;
+                        }
+                        XNextEvent(d, &mut e);
+                    }
                     let m = e.motion;
-                    dirty |= !ui.shown(h) || ui.menu || ui.pos.1 >= h - 40 || m.y >= h - 40;
+                    dirty |= !ui.shown
+                        || ui.menu
+                        || ui.pos.1 >= h - 40
+                        || m.y >= h - 40
+                        || ui.pos.1 < 43
+                        || m.y < 43;
                     ui.pos = (m.x, m.y);
                     ui.wake();
                     let (sx, sy, left, top, ow, oh, ox, oy) = start;
@@ -318,20 +352,21 @@ unsafe fn run() {
                             XMoveWindow(d, id, left + dx, top + dy);
                         }
                         "resize" => {
-                            let ww = if ox < 6 {
+                            let ww = if ox < EDGE {
                                 ow - dx
-                            } else if ox >= ow - 6 {
+                            } else if ox >= ow - EDGE {
                                 ow + dx
                             } else {
-                                ((if oy < 6 { oh - dy } else { oh + dy }) as f64 * a).round() as i32
+                                ((if oy < EDGE { oh - dy } else { oh + dy }) as f64 * a).round()
+                                    as i32
                             };
                             let nw = ww.clamp(240.max((130. * a).ceil() as i32), 4096);
                             let nh = (nw as f64 / a).round() as i32;
                             XMoveResizeWindow(
                                 d,
                                 id,
-                                if ox < 6 { left + ow - nw } else { left },
-                                if oy < 6 { top + oh - nh } else { top },
+                                if ox < EDGE { left + ow - nw } else { left },
+                                if oy < EDGE { top + oh - nh } else { top },
                                 nw as u32,
                                 nh as u32,
                             );
@@ -345,6 +380,12 @@ unsafe fn run() {
                         send(json!({"op":"toggle"}))
                     }
                     action = "";
+                    ui.pos = (e.button.x, e.button.y);
+                    if !(0..w).contains(&ui.pos.0) || !(0..h).contains(&ui.pos.1) {
+                        ui.hide()
+                    } else {
+                        ui.wake()
+                    }
                     dirty = true
                 }
                 KeyPress => {
@@ -402,6 +443,16 @@ unsafe fn run() {
                 _ => {}
             }
         }
+        let now = Instant::now();
+        dirty |= ui.expire(now, !action.is_empty());
+        pointer.update(d, id, &ui, c.w, c.h, action);
+        // Keep the same renderer and transport scale throughout a resize gesture.
+        let stable = action != "resize" && now >= settle;
+        if stable && last_size != (c.w, c.h) {
+            last_size = (c.w, c.h);
+            send(json!({"op":"size","w":c.w,"h":c.h}));
+            dirty = true;
+        }
         if active && (renderer.is_none() || (!received && Instant::now() >= deadline)) {
             renderer = None;
             active = false;
@@ -410,7 +461,8 @@ unsafe fn run() {
             dirty = true;
         }
         if dirty && visible {
-            if !active
+            if stable
+                && !active
                 && mode == Mode::Auto
                 && auto_gpu(c.w, c.h, renderer.is_some()) != renderer.is_some()
             {
@@ -458,7 +510,13 @@ unsafe fn run() {
             ack = false
         }
         let now = Instant::now();
-        let timeout = [ui.until, ui.expiry]
+        // A deadline can pass while presenting the frame, including on pause.
+        if (ui.shown && action.is_empty() && ui.until <= now)
+            || (!stable && action != "resize" && settle <= now)
+        {
+            continue;
+        }
+        let timeout = [ui.until, ui.expiry, settle]
             .into_iter()
             .filter(|t| *t > now)
             .map(|t| (t - now).as_millis() as i32 + 1)
@@ -540,8 +598,7 @@ unsafe fn run() {
                     }
                 }
                 if v != ui.v {
-                    dirty |=
-                        ui.shown(c.h) || v["subs"] != ui.v["subs"] || v["paused"] != ui.v["paused"];
+                    dirty |= ui.shown || v["subs"] != ui.v["subs"] || v["paused"] != ui.v["paused"];
                     ui.v = v
                 }
             }
