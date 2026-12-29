@@ -10,9 +10,16 @@ chrome.runtime.onConnect.addListener(port=>{
     port.disconnect();host.disconnect();
     if(active?.stop===stop)active=null;
   }
-  active={stop};
+  active={stop,tab:port.sender.tab.id};
   port.onMessage.addListener(m=>{if(!done)host.postMessage(m)});
-  host.onMessage.addListener(m=>{if(!done)port.postMessage(m)});
+  host.onMessage.addListener(m=>{
+    if(done)return;
+    if(m.op==='ready'&&m.url){
+      active.key=crypto.randomUUID();
+      active.url=m.url;
+      port.postMessage({op:'ready',key:active.key});
+    }else port.postMessage(m);
+  });
   port.onDisconnect.addListener(stop);
   host.onDisconnect.addListener(()=>{
     const err=chrome.runtime.lastError;
@@ -28,5 +35,12 @@ chrome.action.onClicked.addListener(async({id:tabId})=>{
   }catch(e){
     await chrome.action.setBadgeText({tabId,text:'!'});
     await chrome.action.setTitle({tabId,title:e.message});
+  }
+});
+
+chrome.runtime.onMessage.addListener((m,sender,respond)=>{
+  if(sender.url===chrome.runtime.getURL('bridge.html')&&sender.tab?.id===active?.tab&&active?.key&&m.claim===active.key){
+    delete active.key;
+    respond(active.url);
   }
 });

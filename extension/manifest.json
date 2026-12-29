@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pip2Pip Zero",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minimum_chrome_version": "116",
   "description": "Ventana flotante sin marco con controles para YouTube.",
   "permissions": [
@@ -27,5 +27,19 @@
       "128": "128.png"
     }
   },
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAogDrWbqs31HLT9KKDxI9OvqtoF5/A4dBqu/RIiYMW56l8xjknxMCuBw4tGOByvuYiXrwf0KrTPcV8+A2JGAcWFzEeL2KFEyRj3wqKPcZBes4UeW9hdImNrCpF2DObCuc6CfZ6GRG3AGIU//M1E4KrQMlD9ufzaKHNABbs5fWWF7KqN9PUgm8duITVAzHCkkbnsr8G593fhDCQJ0IsTvcw72ofBVSeg+DT8mbO7T04CDdVYjN8Mxc1OGwiEBIUo8a1bop5JMrI1tLn2+ikernZmdSsbvExerIerYsZyKT1jJc+VOAiENI83yz5svdPmJgwgIZG8nlwWTXv/qCqJpcawIDAQAB"
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAogDrWbqs31HLT9KKDxI9OvqtoF5/A4dBqu/RIiYMW56l8xjknxMCuBw4tGOByvuYiXrwf0KrTPcV8+A2JGAcWFzEeL2KFEyRj3wqKPcZBes4UeW9hdImNrCpF2DObCuc6CfZ6GRG3AGIU//M1E4KrQMlD9ufzaKHNABbs5fWWF7KqN9PUgm8duITVAzHCkkbnsr8G593fhDCQJ0IsTvcw72ofBVSeg+DT8mbO7T04CDdVYjN8Mxc1OGwiEBIUo8a1bop5JMrI1tLn2+ikernZmdSsbvExerIerYsZyKT1jJc+VOAiENI83yz5svdPmJgwgIZG8nlwWTXv/qCqJpcawIDAQAB",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "bridge.html"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:*"
+  }
 }

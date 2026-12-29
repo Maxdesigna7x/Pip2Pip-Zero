@@ -9,7 +9,7 @@ struct Glyph {
 pub struct Canvas {
     pub w: i32,
     pub h: i32,
-    pub buf: Vec<u32>,
+    pub buf: crate::surface::Surface,
     font: FontArc,
     cache: HashMap<(char, i32), Glyph>,
 }
@@ -32,7 +32,7 @@ impl Canvas {
         Self {
             w: 640,
             h: 360,
-            buf: vec![],
+            buf: Default::default(),
             font,
             cache: HashMap::new(),
         }

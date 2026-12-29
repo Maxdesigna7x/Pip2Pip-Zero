@@ -19,7 +19,7 @@
  function stop(){
    if(ended)return;
    ended=true;delete globalThis.closePipZero;
-   controller.abort();clearInterval(poll);
+   channel?.close();bridge?.remove();controller.abort();clearInterval(poll);
    reader?.cancel().catch(()=>{});stream?.getTracks().forEach(t=>t.stop());port.disconnect();
  }
  globalThis.closePipZero=stop;
@@ -41,7 +41,7 @@
  }
  function update(){if(ready&&!ended)send({video:status()})}
  function snap(source,force=false){
-   if(ended||!ready||video.readyState<2)return;
+   if(ended||!ready||suspended||video.readyState<2)return;
    if(inFlight){refresh ||= force;return}
    const now=performance.now();
    if(!force&&now-last<24)return;
@@ -57,6 +57,80 @@
      alertPage('Chrome no permite leer este vídeo. Prueba otro vídeo sin protección.');stop();
    }
  }
+ let suspended=false,bridge,channel,connected=false,pending=0,previous=-Infinity;
+ function connect(key){
+   if(!key)return;
+   bridge=document.createElement('iframe');
+   bridge.hidden=true;
+   bridge.src=chrome.runtime.getURL('bridge.html');
+   const {port1,port2}=new MessageChannel();
+   channel=port1;
+   channel.onmessage=e=>{connected=e.data===true;pending=0};
+   bridge.onload=()=>bridge.contentWindow.postMessage({pipKey:key},chrome.runtime.getURL('/'),[port2]);
+   document.documentElement.append(bridge);
+ }
+ // Average 2×2 blocks in the original YUV planes before IPC. Keep the U and V
+ // channels separate for both interleaved NV12 and planar I420.
+ function half(src,w,h,nv){
+   const size=w*h;
+   const out=new Uint8Array(8+size*3/8);
+   out.set([w/2,w>>9,h/2,h>>9,src[4],src[5]]);
+   // Two independent 16-bit accumulators in each 32-bit word.
+   const words=new Uint32Array(src.buffer,8);
+   const pairs=new Uint16Array(out.buffer,8);
+   const mask=0x00ff00ff;
+   let k=0;
+   function plane(begin,stride,rows,interleaved){
+     const step=stride/4;
+     for(let row=0;row<rows;row+=2){
+       const p=begin/4+row*step;
+       for(let i=p;i<p+step;i++){
+         const a=words[i],b=words[i+step];
+         const lo=(a&mask)+(b&mask),hi=((a>>>8)&mask)+((b>>>8)&mask);
+         if(interleaved){
+           pairs[k++]=(((lo&65535)+(lo>>>16)+2)>>>2)|((((hi&65535)+(hi>>>16)+2)>>>2)<<8);
+         }else{
+           const avg=(lo+hi+0x20002)>>>2;
+           pairs[k++]=(avg&255)|((avg>>>8)&0xff00);
+         }
+       }
+     }
+   }
+   plane(0,w,h,false);
+   if(nv)plane(size,w,h/2,true);
+   else{plane(size,w/2,h/2,false);plane(size*1.25,w/2,h/2,false)}
+   return out;
+ }
+ let scratch,targetWidth=640,targetHeight=360;
+ async function deliver(frame){
+   if(suspended)return;
+   const format=frame.format;
+   const w=frame.visibleRect.width,h=frame.visibleRect.height;
+   if(!connected||!['NV12','I420'].includes(format)||w>3840||h>2160||w%2||h%2||((w>1920||h>1080)&&(w%8||h%4))){
+     snap(frame);return;
+   }
+   if(pending>=2){
+     if(performance.now()-last>1000){connected=false;snap(frame)}
+     return;
+   }
+   const t=frame.timestamp;
+   if(t>previous&&t-previous<15000)return;
+   previous=t;
+   const n=w*h;
+   const scale=w%8===0&&h%4===0&&((w>=2*targetWidth&&h>=2*targetHeight)||(w>1920||h>1080));
+   const bytes=scale&&scratch?.length===8+n*1.5?scratch:new Uint8Array(8+n*1.5);
+   scratch=scale?bytes:null;
+   const nv=format==='NV12';
+   bytes.set([w,w>>8,h,h>>8,+nv,+(frame.colorSpace.matrix==='bt709'),0,0]);
+   const layout=[{offset:0,stride:w},{offset:n,stride:nv?w:w/2}];
+   if(!nv)layout.push({offset:n+n/4,stride:w/2});
+   try{
+     await frame.copyTo(bytes.subarray(8),{layout});
+     if(ended)return;
+     const packet=scale?half(bytes,w,h,nv):bytes;
+     channel.postMessage(packet.buffer,[packet.buffer]);pending++;last=performance.now();
+   }catch{snap(frame)}
+ }
  async function start(){
    ready=true;snap(video,true);
    if(ended)return;
@@ -68,7 +142,7 @@
      while(!ended){
        const {value,done}=await reader.read();
        if(done)break;
-       try{snap(value)}finally{value.close()}
+       try{await deliver(value)}finally{value.close()}
      }
    }catch{}
    if(!ended){
@@ -129,7 +203,10 @@
     }
  port.onMessage.addListener(async m=>{
    switch(m.op){
-     case 'ready':start();return;
+     case 'ready':connect(m.key);start();return;
+     case 'visible':suspended=!m.visible;if(!suspended)snap(video,true);return;
+     case 'size':targetWidth=m.w;targetHeight=m.h;return;
+     case 'rendered':pending=Math.max(0,pending-1);return;
      case 'ack':inFlight=false;if(refresh){refresh=false;snap(video,true)}return;
      case 'error':alertPage('Ejecuta instalar.sh y recarga la extensión. '+m.message);stop();return;
      case 'toggle':if(video.paused)video.play().catch(()=>notice('Dale al play en Chrome'));else video.pause();break;

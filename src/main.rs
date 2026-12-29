@@ -1,5 +1,7 @@
 use std::os::fd::FromRawFd;
 mod draw;
+mod link;
+mod surface;
 mod ui;
 mod video;
 use serde_json::{json, Value};
@@ -72,6 +74,10 @@ impl DisplayWindow {
                 | KeyPressMask
                 | LeaveWindowMask,
         );
+        // XC_left_ptr stays visible even when the controls fade.
+        let cursor = XCreateFontCursor(d, 68);
+        XDefineCursor(d, id, cursor);
+        XFreeCursor(d, cursor);
         win.aspect(16. / 9., 640);
         XMapRaised(d, id);
         XFlush(d);
@@ -95,6 +101,9 @@ impl DisplayWindow {
         );
     }
     unsafe fn present(&self, c: &mut draw::Canvas) {
+        if c.buf.present(self.id, XDefaultGC(self.d, self.s)) {
+            return;
+        }
         // XPutImage copies our buffer. Disarm the XImage destructor before releasing its header.
         let im = XCreateImage(
             self.d,
@@ -151,14 +160,17 @@ unsafe fn run() {
     let mut action = "";
     let mut start = (0, 0, 0, 0, 0, 0, 0, 0);
     let mut visible = true;
-    let mut fds = [0, XConnectionNumber(d)].map(|fd| libc::pollfd {
+    use std::os::fd::AsRawFd;
+    let link = link::Link::open();
+    let mut raw_ack = false;
+    let mut fds = [0, XConnectionNumber(d), link.wake.as_raw_fd()].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     });
     // Avoid read-ahead so poll() sees every complete Native Messaging packet.
     let mut input = std::fs::File::from_raw_fd(0);
-    send(json!({"op":"ready"}));
+    send(json!({"op":"ready","url":link.url}));
     loop {
         while XPending(d) > 0 {
             let mut e: XEvent = mem::zeroed();
@@ -172,8 +184,14 @@ unsafe fn run() {
                 }
                 DestroyNotify => return,
                 Expose => dirty = true,
-                UnmapNotify => visible = false,
+                UnmapNotify => {
+                    visible = false;
+                    send(json!({"op":"visible","visible":false}));
+                }
                 MapNotify => {
+                    if !visible {
+                        send(json!({"op":"visible","visible":true}));
+                    }
                     visible = true;
                     dirty = true
                 }
@@ -181,6 +199,9 @@ unsafe fn run() {
                     let ev = e.configure;
                     if !(1..=8192).contains(&ev.width) || !(1..=8192).contains(&ev.height) {
                         return;
+                    }
+                    if ev.width != c.w || ev.height != c.h {
+                        send(json!({"op":"size","w":ev.width,"h":ev.height}));
                     }
                     c.w = ev.width;
                     c.h = ev.height;
@@ -288,11 +309,15 @@ unsafe fn run() {
             }
         }
         if dirty && visible {
-            c.buf.resize((c.w * c.h) as usize, 0);
+            c.buf.prepare(d, c.w, c.h);
             dec.render(&mut c.buf, c.w, c.h);
             ui.draw(&mut c);
             win.present(&mut c);
             dirty = false;
+        }
+        if raw_ack {
+            send(json!({"op":"rendered"}));
+            raw_ack = false;
         }
         if ack {
             send(json!({"op":"ack"}));
@@ -308,7 +333,7 @@ unsafe fn run() {
         if XPending(d) > 0 {
             continue;
         }
-        let n = libc::poll(fds.as_mut_ptr(), 2, timeout);
+        let n = libc::poll(fds.as_mut_ptr(), 3, timeout);
         if n < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -318,6 +343,12 @@ unsafe fn run() {
         if n == 0 {
             dirty = true;
             continue;
+        }
+        if fds[2].revents != 0 {
+            if let Some(b) = link.pop() {
+                dirty |= dec.raw(b);
+                raw_ack = true;
+            }
         }
         if fds[0].revents != 0 {
             let mut header = [0; 4];
