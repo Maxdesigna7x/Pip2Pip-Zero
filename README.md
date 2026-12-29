@@ -65,6 +65,8 @@ El proceso de escritorio usa Rust, un búfer de píxeles propio, caché de glifo
 
 Chrome conserva la reproducción y el audio. La extensión usa la pista de captura del vídeo. Los controles, el estado y los subtítulos viajan por Native Messaging. Para los fotogramas NV12 e I420, Rust abre un puerto temporal en 127.0.0.1. Una página interna de la extensión se conecta por WebSocket con una clave de sesión de un solo uso. El programa deja de escuchar al aceptar la conexión. No se guardan fotogramas en disco.
 
+Desde 0.7.0 Rust lee los fragmentos directamente en memoria reutilizable. Consulta el [estudio de copias y energía](ZERO-COPY.md). Para usar el lector anterior, inicia Chrome con la variable de entorno `PIP2PIP_RECEIVER=standard` tras cerrar sus procesos. Los dos lectores admiten GPU y CPU.
+
 Elige 1080p60 en el engranaje si YouTube ofrece esa calidad. Agranda la ventana para aprovechar toda la resolución. La extensión reduce a la mitad cada dimensión si la imagen es al menos el doble de grande que la ventana en ambos ejes. Así, una fuente de 1920 × 1080 se transmite a 960 × 540 en una ventana de 640 × 360. El canal admite como máximo 1920 × 1080. Cuando la captura o el canal binario son incompatibles, se intenta la ruta JPEG de la versión anterior.
 
 El reproductor mantiene como máximo dos fotogramas binarios pendientes y deja de enviarlos cuando X11 notifica que la ventana no está mapeada. En modo CPU y en sistemas con MIT-SHM la imagen se comparte con el servidor X. La flecha del sistema sigue visible al ocultarse los controles.

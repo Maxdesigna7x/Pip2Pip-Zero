@@ -1,3 +1,4 @@
+mod direct;
 // Native Messaging conveys the private URL and all controls. A second local
 // channel carries packed video planes, never executable commands or file paths.
 use std::{
@@ -48,8 +49,8 @@ impl Link {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = stream.set_nodelay(true);
                 let config = WebSocketConfig::default()
-                    .max_message_size(Some(3_110_416))
-                    .max_frame_size(Some(3_110_416));
+                    .max_message_size(Some(direct::MAX))
+                    .max_frame_size(Some(direct::MAX));
                 #[allow(clippy::result_large_err)]
                 let auth = |req: &Request, resp: Response| {
                     if req.uri().path() == path {
@@ -66,6 +67,12 @@ impl Link {
                 };
                 drop(listener);
                 let _ = ws.get_ref().set_read_timeout(None);
+                if std::env::var("PIP2PIP_RECEIVER").as_deref() != Ok("standard") {
+                    direct::receive(&mut ws, |data| {
+                        tx.send(data).is_ok() && notify.send(&[1]).is_ok()
+                    });
+                    break;
+                }
                 while let Ok(msg) = ws.read() {
                     if let Message::Binary(data) = msg {
                         if tx.send(data).is_err() || notify.send(&[1]).is_err() {
