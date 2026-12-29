@@ -1,27 +1,71 @@
 # Pip2Pip Zero
 
-Reproductor flotante para YouTube en Chrome de escritorio. Una extensión controla el vídeo original y una aplicación en Rust dibuja la imagen, los subtítulos y los controles en una ventana sin marco.
+Abre el vídeo de YouTube en una ventana flotante sin marco, muévela desde cualquier punto de la imagen y cambia el tamaño sin deformarla. Puedes ajustar el volumen, buscar una posición, ver los subtítulos y elegir la calidad desde el visor.
 
-## Instalar en Arch Linux x86-64
+**[Descargar para Linux x86-64](https://github.com/Maxdesigna7x/Pip2Pip-Zero/releases/latest)** · [Controles](#controles) · [Cómo funciona](#cómo-funciona) · [Solución de problemas](#solución-de-problemas)
 
-1. Descarga y extrae el [paquete para Linux](https://github.com/Maxdesigna7x/Pip2Pip-Zero/releases/latest). Conserva la carpeta extraída. También puedes clonar el repositorio para compilar desde el código fuente.
-2. Abre una terminal en la carpeta que contiene `instalar.sh` y ejecuta `./instalar.sh` como usuario normal.
-3. Abre `chrome://extensions/`, activa **Modo de desarrollador**, elige **Cargar extensión sin empaquetar** y selecciona la carpeta `extension`. Fija **Pip2Pip Zero** con la chincheta.
-4. Reproduce un vídeo de YouTube y pulsa el icono. Mantén abierta la pestaña. Vuelve a pulsar el icono en ella para cerrar.
+El botón de Chrome abre el visor directamente. **El modo predeterminado no pide compartir pantalla.** PipeWire es un experimento opcional que se activa por separado.
 
-La edición GTK y Zero tienen identificadores distintos. Puedes desactivar la anterior para distinguir los iconos. Para quitar Zero, cierra el reproductor, ejecuta `./desinstalar.sh` y elimina Pip2Pip Zero en Chrome.
+## Instalación
+
+Se necesitan las dos partes del proyecto, la extensión de Chrome y el visor de escritorio en Rust. Elige una de las dos opciones de instalación y después carga la extensión.
 
 ### Requisitos
 
-Se necesita Chrome de escritorio, Python 3 para el instalador, un servidor X11 o XWayland con profundidad de 24 bits y las bibliotecas de ejecución. En Arch, si faltan paquetes, instala los necesarios con el gestor de paquetes.
+- Google Chrome de escritorio 116 o posterior en Linux, Python 3, Bash y una sesión X11 o XWayland con profundidad de 24 bits.
+- El paquete se compila para Arch Linux x86-64. En otras distribuciones conviene compilar desde el código fuente con las bibliotecas equivalentes. No hay binarios para Windows ni macOS.
+- En Arch, instala las dependencias que te falten. En Wayland añade `xorg-xwayland` si no lo tienes.
 
 ```sh
-sudo pacman -S --needed libx11 libxext libjpeg-turbo libyuv ttf-liberation
+sudo pacman -S --needed python libx11 libxext libjpeg-turbo libyuv ttf-liberation
 ```
 
-En GNOME sobre Wayland se necesita además `xorg-xwayland`. Para compilar desde el repositorio se requieren Rust estable, Cargo, un enlazador y pkg-config. El instalador compila automáticamente si encuentra Cargo.toml.
+### Opción A · Paquete compilado
 
-El binario se copia en `~/.local/share/pip2pip-zero/`. Chrome lee el registro de Native Messaging en `~/.config/google-chrome/NativeMessagingHosts/com.pip2pip.zero.json`. El ID de la extensión es `ipdhphmbljeedemfongpjbaknkiajcjf`. Las aplicaciones empaquetadas en contenedores pueden requerir una integración distinta.
+Descarga el archivo `Pip2Pip-Zero-0.8.1-linux-x86_64.tar.gz` de la [versión 0.8.1](https://github.com/Maxdesigna7x/Pip2Pip-Zero/releases/tag/v0.8.1). Desde la carpeta de descarga ejecuta los siguientes comandos como usuario normal, sin sudo.
+
+```sh
+tar -xzf Pip2Pip-Zero-0.8.1-linux-x86_64.tar.gz
+cd Pip2Pip-Zero
+./instalar.sh
+```
+
+Conserva la carpeta extraída. Chrome leerá los archivos de la extensión desde esa ubicación.
+
+### Opción B · Compilar desde el repositorio
+
+Necesitas Git, Rust estable reciente, Cargo, un enlazador y pkg-config. El instalador detecta `Cargo.toml`, ejecuta `cargo build --release --locked` e instala el resultado.
+
+```sh
+git clone https://github.com/Maxdesigna7x/Pip2Pip-Zero.git
+cd Pip2Pip-Zero
+./instalar.sh
+```
+
+### Cargar la extensión y reproducir
+
+1. Abre `chrome://extensions/` y activa **Modo de desarrollador**.
+2. Pulsa **Cargar descomprimida** y selecciona la carpeta `extension` cuya ruta imprime el instalador. Debe contener `manifest.json`.
+3. Comprueba que aparezca **Pip2Pip Zero**. Si aún tienes la antigua **Pip2Pip** o la edición GTK, desactívala para evitar confundir los iconos. Fija Zero con la chincheta.
+4. Reproduce un vídeo de YouTube y pulsa el icono de Zero. Chrome inicia el visor automáticamente. Mantén la pestaña abierta para que continúen la reproducción y el audio. Puedes cambiar de pestaña en el modo normal.
+
+## Cómo funciona
+
+1. Al pulsar el icono, [el servicio de la extensión](extension/background.js) conecta con el visor e inyecta [el script de reproducción](extension/desktop.js) en la pestaña elegida.
+2. Chrome decodifica el vídeo y reproduce el audio. La extensión lee el estado de YouTube, incluidos los subtítulos, y procesa las órdenes del visor. Native Messaging transporta esos mensajes y la dirección temporal del canal de vídeo.
+3. En el modo normal, [el puente de la extensión](extension/bridge.js) envía los fotogramas al [receptor local](src/link.rs) por WebSocket. El visor compone la imagen y [los controles](src/ui.rs) mediante CPU u OpenGL. Los detalles de resolución y transporte se explican más abajo.
+4. Al cerrar el visor se desconecta la sesión. El botón junto a la X también activa la pestaña de origen y enfoca su ventana, aunque hayas movido la pestaña a otra ventana.
+
+La extensión solicita `activeTab` y `scripting` para actuar en la pestaña seleccionada y `nativeMessaging` para comunicarse con el visor. No necesita un servidor externo para transportar los fotogramas.
+
+### Archivos que instala
+
+| Ruta por defecto | Función |
+|---|---|
+| `~/.local/share/pip2pip-zero/pip2pip-zero` | Ejecutable que inicia Chrome |
+| `~/.config/google-chrome/NativeMessagingHosts/com.pip2pip.zero.json` | Registro de Native Messaging con la ruta del visor y el ID autorizado |
+| `~/.config/pip2pip-zero/renderer` | Preferencia opcional del motor. Si no existe se usa `auto` |
+| `extension/` en la carpeta que cargaste | Código e iconos que Chrome utiliza directamente |
 
 ## Controles
 
@@ -77,15 +121,38 @@ El reproductor mantiene como máximo dos fotogramas binarios pendientes y deja d
 
 La cadencia depende de la fuente, Chrome y la carga del equipo. Los contenidos protegidos pueden impedir la captura. La disponibilidad de subtítulos y calidad depende de la interfaz de YouTube. Elige el idioma en la pestaña. El motor usa una sola fuente y puede omitir caracteres de algunos alfabetos.
 
-### Actualizar desde una versión anterior
+## Actualizar
 
 Cierra la ventana flotante, vuelve a ejecutar `./instalar.sh` y recarga Pip2Pip Zero desde `chrome://extensions/`. Si Chrome apuntaba a una carpeta distinta, carga la nueva carpeta `extension`. Recarga la pestaña de YouTube para sustituir el código de captura.
 
+Si instalaste desde Git y no tienes cambios locales, puedes actualizar desde la raíz del repositorio.
+
+```sh
+git pull --ff-only
+./instalar.sh
+```
+
+## Solución de problemas
+
+| Síntoma | Qué comprobar |
+|---|---|
+| Sigue apareciendo la versión anterior | **Actualizar** en Chrome conserva la carpeta que ya estaba cargada. Si cambiaste de carpeta, pulsa **Cargar descomprimida** y selecciona la nueva `extension/`. |
+| No se abre el visor o aparece un error de Native Messaging | Ejecuta `./instalar.sh` sin sudo con el mismo usuario que abre Chrome. Verifica el ID `ipdhphmbljeedemfongpjbaknkiajcjf` en `chrome://extensions/`. Cierra el visor y recarga la extensión y YouTube. |
+| Aparece «Compartición de pantalla» | Cierra el visor y ejecuta `./experimental/probar.sh desactivar`. El cambio se aplica al abrirlo de nuevo. Si definiste `PIP2PIP_RENDERER=pipewire` al iniciar Chrome, quita esa variable y reinicia Chrome. |
+| Pantalla negra o problemas de aceleración | Pulsa **I** para identificar el motor. Prueba **G** o selecciona `cpu` como se explica arriba. Comprueba XWayland y las bibliotecas con `ldd ~/.local/share/pip2pip-zero/pip2pip-zero`. |
+| Faltan calidades o subtítulos | Comprueba que YouTube los ofrece en ese vídeo. Elige el idioma en la pestaña original. Los cambios en la interfaz de YouTube pueden afectar a los controles. |
+
+## Desinstalar
+
+Cierra el visor. Si activaste PipeWire, ejecuta primero `./experimental/probar.sh desactivar`. Después ejecuta `./desinstalar.sh` desde la carpeta del proyecto y elimina **Pip2Pip Zero** en `chrome://extensions/`. El desinstalador se limita a la instalación estándar y conserva tus preferencias.
+
 ## Modo experimental de PipeWire
 
-Consulta [instalación, requisitos, límites y mediciones](PIPEWIRE.md). El modo habitual sigue disponible en equipos sin PipeWire o DMA-BUF.
+Este modo importa por DMA-BUF la imagen de una ventana completa. Requiere elegir qué ventana compartir desde el selector del escritorio. Usa una ventana dedicada al vídeo. Consulta [la guía de PipeWire](PIPEWIRE.md) antes de activarlo. Incluye los resultados de laboratorio y las limitaciones de las pruebas.
 
 ## Desarrollo y mediciones
+
+Desde el repositorio, con Rust y Node.js instalados, puedes comprobar el visor y el tratamiento de los planos de vídeo.
 
 ```sh
 cargo test --locked

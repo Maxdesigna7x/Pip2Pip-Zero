@@ -1,4 +1,4 @@
-# PipeWire y DMA-BUF · versión experimental 0.8.0
+# PipeWire y DMA-BUF · modo experimental de la serie 0.8
 
 Este modo de Linux permite dibujar en Zero la ventana de vídeo que elijas en el selector del escritorio. El visor sigue en Rust. El módulo opcional escrito en C recibe los búferes de PipeWire, espera a que el compositor termine de escribir e importa la imagen con EGL. El shader del visor dibuja esa textura con los controles. El escritorio puede realizar una composición adicional. No se ha demostrado una ruta sin copias desde el decodificador de Chrome.
 
