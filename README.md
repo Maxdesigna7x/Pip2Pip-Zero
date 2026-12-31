@@ -2,6 +2,8 @@
 
 Abre el vídeo de YouTube en una ventana flotante sin marco, muévela desde cualquier punto de la imagen y cambia el tamaño sin deformarla. Puedes ajustar el volumen, buscar una posición, ver los subtítulos y elegir la calidad desde el visor.
 
+![Ventana flotante de Pip2Pip Zero con controles de reproducción y subtítulos](capturas/reproductor.png)
+
 **[Descargar para Linux x86-64](https://github.com/Maxdesigna7x/Pip2Pip-Zero/releases/latest)** · [Controles](#controles) · [Cómo funciona](#cómo-funciona) · [Solución de problemas](#solución-de-problemas)
 
 El botón de Chrome abre el visor directamente. **El modo predeterminado no pide compartir pantalla.** PipeWire es un experimento opcional que se activa por separado.
